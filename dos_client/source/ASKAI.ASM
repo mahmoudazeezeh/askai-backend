@@ -986,11 +986,13 @@ ShowResponse PROC
         call StrEqual
         jc   @@hdr
         mov  LineCnt, 0
-@@body: call ReadLineF
+        call ReadLineF
         jc   @@close
-        mov  si, OFFSET LineBuf
+@@body: mov  si, OFFSET LineBuf
         call PutZ
         PRINT sCRLF
+        call ReadLineF             ; read ahead: no -- More -- after the
+        jc   @@close               ; last line of the answer
         cmp  DoPage, 0
         je   @@body
         inc  LineCnt
