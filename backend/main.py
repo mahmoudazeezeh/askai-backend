@@ -38,8 +38,12 @@ from .rate_limiter import LimitExceeded, RateLimiter
 from .settings import Settings, load_settings
 from .usage_tracking import UsageTracker
 
-VERSION = "1.0.2"
+VERSION = "1.1.0"
 log = logging.getLogger("askai.backend")
+
+# modes whose answer may be a bare program; the strict ones are always code
+CODE_MODES = ("GENERATE", "DRAW", "FIX", "SOLVE", "ASK")
+STRICT_CODE_MODES = ("GENERATE", "DRAW", "FIX")
 
 
 class App:
@@ -68,6 +72,7 @@ class App:
         if channel not in prompts.CHANNEL:
             channel = "dos"
         question = str(body.get("question", ""))
+        mode, question = prompts.split_marker(mode, question)
         if len(question) > self.s.max_question_chars:
             raise ValueError(f"question too long (max {self.s.max_question_chars} characters)")
         files = body.get("files") or []
@@ -102,9 +107,15 @@ class App:
 
     def ask(self, client, body: dict) -> dict:
         req = self.validate_ask(body)
+        if req["mode"] == "ASK":
+            skipped = prompts.judge_shortcut(req["question"])
+            if skipped:   # answered by a rule: no provider call, no quota used
+                return {"ok": True, "answer": skipped, "kind": "text", "provider": "askai",
+                        "model": "rule", "truncated": False, "complete": True, "continued": 0,
+                        "self_checked": False, "ms": 0, "limits": {}}
         limits = self.limiter.check_and_reserve(client)
         prefer = req["prefer"] if client.can_select_model else None
-        system = prompts.system_prompt(req["channel"])
+        system = prompts.system_prompt(req["channel"], req["mode"])
         user_msg = prompts.build_user_message(req["mode"], req["question"], req["files"])
         messages = req["history"] + [{"role": "user", "content": user_msg}]
         t0 = time.time()
@@ -135,8 +146,8 @@ class App:
                               error="; ".join(getattr(e, "details", [str(e)])))
             raise
         kind = "text"
-        if req["mode"] in ("GENERATE", "SOLVE", "ASK"):
-            pp = code_only.postprocess(res.text, strict=req["mode"] == "GENERATE")
+        if req["mode"] in CODE_MODES:
+            pp = code_only.postprocess(res.text, strict=req["mode"] in STRICT_CODE_MODES)
             kind, res.text = pp["kind"], pp["text"]
         complete = not res.truncated and not (kind == "code" and not code_only.has_end(res.text))
         status = "truncated" if res.truncated else "ok"
@@ -162,7 +173,7 @@ class App:
         text = res.text
         rounds = 0
         while rounds < 6 and time.time() < deadline:
-            unfinished = res.truncated or (mode in ("GENERATE", "SOLVE", "ASK")
+            unfinished = res.truncated or (mode in CODE_MODES
                                            and code_only.is_unfinished_program(text))
             if not unfinished:
                 break

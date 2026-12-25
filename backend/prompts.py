@@ -2,6 +2,7 @@
 improved centrally without updating any client."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 SYSTEM = """You are ASKAI, an expert university instructor for Intel 8086 assembly language
@@ -29,6 +30,8 @@ ACCURACY RULES (most important - correctness beats speed):
   09h print $-terminated string at DS:DX, 0Ah buffered input, 4Ch exit with AL code.
   INT 10H for BIOS video, INT 16H for keyboard.
 - If initial register/memory values are unknown, say so and state your assumption.
+- Graphics programs (INT 10h pixel drawing, mode 12h) print nothing to standard output and
+  wait for a key: an empty text output is normal for them - judge them by their code.
 - Before giving the final answer, silently re-check every computed value once more.
   If something cannot be determined, say "cannot be determined" - never guess and never
   claim a result was verified by running it.
@@ -136,6 +139,62 @@ STEP BY STEP - each instruction with the intermediate result and how each flag w
                (e.g. CF=1 because unsigned result > FFFFH; PF from low byte parity).
 State assumptions for unknown initial values.""",
 
+    "DRAW": """Write a complete 8086 TASM program that draws this on the screen.
+DRAWING DESCRIPTION:
+{question}
+{files}
+How to read the description (the student may use this shorthand; plain English is fine too):
+  pixel X,Y COLOR                 one point
+  hline Y X1..X2 COLOR            horizontal line (both ends included)
+  vline X Y1..Y2 COLOR            vertical line
+  line X1,Y1 X2,Y2 COLOR          straight line between two points
+  rect X1,Y1 X2,Y2 COLOR [fill]   rectangle outline, or filled when "fill" is written
+  axes COLOR                      x axis on row 240 and y axis on column 320
+  plot y=EXPR x=A..B COLOR        mathematical curve, origin at the screen centre
+  move COLOR [trail|notrail]      pixel moved with W A S D, Enter ends
+  circle CX,CY R COLOR [fill]     circle with centre CX,CY and radius R
+  "center" means (320,240). Coordinates are screen pixels (x = column 0..639,
+  y = row 0..479, origin top-left, y grows downwards) unless the student writes "math" or
+  "centre origin", or uses plot: then the mathematical point (x,y) is drawn at
+  column 320+x, row 240-y.
+DRAWING RULES (follow the drawing examples, Tasks 20-25 of the LAB REFERENCE):
+- Start: mov ah, 0Fh / int 10h / push ax / mov ah, 00h / mov al, 12h / int 10h
+  (mode 12h = 640x480, 16 colours).
+- Pixel: mov ax, 0C0Xh where X is the colour (0C02h = green), CX = column, DX = row,
+  int 10h. AH=0Fh leaves BH = 0 (page 0): keep BH = 0 for every pixel; if the program
+  uses BX for something else, put mov bh, 0 back before drawing.
+- End: mov ah, 07h / int 21h / pop ax / mov ah, 00h / int 10h / mov ah, 4ch / int 21h.
+  Every other push must be popped before this pop ax. Use .stack 100.
+- Colours: 0 black, 1 blue, 2 green, 3 cyan, 4 red, 5 magenta, 6 brown, 7 light grey,
+  8 dark grey, 9 light blue, 0Ah light green, 0Bh light cyan, 0Ch light red,
+  0Dh light magenta, 0Eh yellow, 0Fh white.
+- Ranges include both end points. For A..B use exactly this loop shape (B itself, never
+  B+1, in the compare):  mov cx, A / ag: (draw) / inc cx / cmp cx, B / jbe ag
+  Keep every pixel inside the screen (x 0..639, y 0..479). Coordinates are 16-bit.
+- Hex numbers are written without spaces: 0Fh, 0C02h, 12h.
+- Horizontal line: fix DX, step CX. Vertical: fix CX, step DX. Diagonal with integer
+  slope m: step CX by 1 and DX by m (dec/sub DX to go up). Any other line: Bresenham
+  with integer arithmetic only. Filled rectangle: row by row, resetting CX to the left
+  edge at the start of each row. Circle: midpoint circle algorithm, integers only.
+- Curves y = f(x): compute f in a subroutine with mul like Task 25 and check the range
+  before drawing; for negative x or y use signed arithmetic (imul, neg) and the centre
+  mapping above.
+- Moving pixel: like Task 23; notrail = redraw the old position in black before moving.
+Draw exactly what the description asks - no extra shapes, text or colours. Follow the
+CODE-ONLY RULE exactly (only the complete program, nothing else). If a size, position or
+colour the drawing needs is missing, choose a sensible value from the examples instead
+of asking.""",
+
+    "FIX": """Find and fix every error in this TASM program: syntax, logic, registers,
+addressing, segment initialisation, interrupts, ASCII conversion, stack balance, loop
+limits and the exit path.
+{files}
+{question}
+Keep the student's structure, names and labels where they are correct and change only what
+is needed. The corrected program follows the STUDENT CODING STYLE and the LAB REFERENCE.
+Follow the CODE-ONLY RULE exactly: reply with only the complete corrected program - no
+comments, no explanation, no Markdown fences. If it has no errors, return it unchanged.""",
+
     "GENERATE": """Write a complete 8086 program for TASM that does the following:
 {question}
 {files}
@@ -177,7 +236,7 @@ def format_files(files: list[dict]) -> str:
 def build_user_message(mode: str, question: str, files: list[dict]) -> str:
     tpl = MODES.get(mode, MODES["ASK"])
     q = question.strip()
-    if mode in ("EXPLAIN", "DEBUG", "TRACE", "REGS"):
+    if mode in ("EXPLAIN", "DEBUG", "TRACE", "REGS", "FIX"):
         q = f"Student's extra question/notes: {q}" if q else ""
     return tpl.format(question=q, files=format_files(files)).strip()
 
@@ -209,6 +268,105 @@ def load_style(folder: Path = STYLE_DIR) -> str:
 
 STYLE = load_style()
 
+REFERENCE_FILE = Path(__file__).resolve().parent / "reference" / "LAB_REFERENCE.md"
 
-def system_prompt(channel: str) -> str:
-    return SYSTEM + "\n" + STYLE + "\n" + CHANNEL.get(channel, CHANNEL["dos"])
+# Coding style taken from the course LAB REFERENCE. When the reference file is
+# present it replaces the older style_examples/ folder, so the two never disagree.
+LAB_STYLE = """STUDENT CODING STYLE (from the course LAB REFERENCE - mandatory for every program you
+write or correct):
+- 8086 real mode under DOS, TASM/MASM syntax. One instruction per line, lowercase, no
+  indentation, a space after each comma (mov ax, @data).
+- Skeleton: dosseg / .model small / [.stack 100] / .data / variables / .code / main: /
+  mov ax, @data / mov ds, ax / ... / mov ah, 4ch / int 21h / end main (or end).
+- Strings: msg db "text", 10, 13, "$". Read a char: mov ah, 1 / int 21h (char in AL).
+  Print a char: mov dl, ... / mov ah, 2 / int 21h. Print a string: mov dx, offset msg /
+  mov ah, 9 / int 21h. ASCII digit to value: sub al, 30h; value to digit: add dl, 30h.
+- Short labels on their own line (ag:, L1:, L2:, rd1:, next:, pt:, ex:, xt:).
+- No .stack line in simple programs. Use .stack 100 when the program uses push/pop,
+  call/ret, or saves the video mode (drawing).
+- Multi-digit input: sum = sum * 10 + digit (the Rdnum routine: bl = 0, bh = 10).
+  Multi-digit output: divide by 10 and push the remainders above a "!" marker (Pntnum),
+  or PntWord for values above 255.
+- Subroutines: each body written once, ending with ret; main jumps over the bodies to
+  the exit label.
+- No comments, no macros, no 32-bit registers, no 80186+ instructions.
+- Every line at most 76 characters. In a long program, if a conditional jump is out of
+  range, put jumps on the line after .model small.
+"""
+
+# Modes whose answer is (or contains) a program: they get the full course reference.
+REFERENCE_MODES = {"SOLVE", "GENERATE", "DRAW", "FIX", "DEBUG"}
+
+
+def load_reference(path: Path = REFERENCE_FILE) -> str:
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+LAB_REFERENCE = load_reference()
+
+
+def reference_block(ref: str) -> str:
+    return ("LAB REFERENCE (the course material: 25 worked lab examples and the rules for\n"
+            "writing answers). For a new question, pick the closest example and adapt it as\n"
+            "the reference says. Where it differs from anything else in this prompt about\n"
+            "code style, the LAB REFERENCE wins. Output format still follows the CODE-ONLY\n"
+            "RULE: the bare program, without ``` fences.\n"
+            "<<<LAB_REFERENCE\n" + ref + "\nLAB_REFERENCE>>>\n")
+
+
+def system_prompt(channel: str, mode: str = "ASK") -> str:
+    style = LAB_STYLE if LAB_REFERENCE else STYLE
+    parts = [SYSTEM, style]
+    if LAB_REFERENCE and mode.upper() in REFERENCE_MODES:
+        parts.append(reference_block(LAB_REFERENCE))
+    parts.append(CHANNEL.get(channel, CHANNEL["dos"]))
+    return "\n".join(parts)
+
+
+# The Windows bridge only knows the original modes, so the DOS client sends a
+# drawing or a fix as GENERATE with a first-line marker. Map it to the real mode.
+MARKERS = {"#DRAW": "DRAW", "#FIX": "FIX"}
+
+
+def split_marker(mode: str, question: str) -> tuple[str, str]:
+    if mode != "GENERATE":
+        return mode, question
+    first, _, rest = question.lstrip().partition("\n")
+    words = first.split(None, 1)
+    real = MARKERS.get(words[0].upper()) if words else None
+    if real is None:
+        return mode, question
+    same_line = words[1] if len(words) > 1 else ""
+    return real, (same_line + "\n" + rest).strip()
+
+
+# The Windows bridge runs every generated program once and asks the model to judge
+# its text output. A drawing prints no text and a fixed program has no stated task,
+# so that judgement can only go wrong (and costs a slow extra request): skip it.
+JUDGE_PREFIX = "Check an 8086 program against its task using its REAL output."
+JUDGE_SKIPPED = "SKIPPED: no text output to judge for this program."
+_PIXEL = re.compile(r"\bint\s+10h\b", re.I)
+_PIXEL_FN = re.compile(r"\b0c[0-9a-f]{2}h\b|\bah\s*,\s*0?ch\b", re.I)
+
+
+def _between(text: str, start: str, end: str) -> str:
+    i = text.find(start)
+    if i < 0:
+        return ""
+    i += len(start)
+    j = text.find(end, i)
+    return text[i:] if j < 0 else text[i:j]
+
+
+def judge_shortcut(question: str) -> str | None:
+    if not question.startswith(JUDGE_PREFIX):
+        return None
+    task = _between(question, "TASK:\n", "\n\nPROGRAM:\n").lstrip()
+    program = _between(question, "PROGRAM:\n", "\n\nThis exact program")
+    first = task.split(None, 1)[0].upper() if task.split() else ""
+    if first in MARKERS or (_PIXEL.search(program) and _PIXEL_FN.search(program)):
+        return JUDGE_SKIPPED
+    return None

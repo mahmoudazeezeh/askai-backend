@@ -32,6 +32,26 @@ def strip_comment(line: str) -> str:
     return line.rstrip()
 
 
+_SPLIT_NUMBER = re.compile(r"(?<![\w$@?])(\d[0-9A-Fa-f]*)\s+([hHbB])\b")
+
+
+def fix_split_numbers(line: str) -> str:
+    """'0f h' -> '0fh' (a space inside a hex/binary number is a common model typo
+    that TASM rejects with 'Illegal number'). String literals are left alone."""
+    out, quote, start = [], None, 0
+    for i, ch in enumerate(line):
+        if quote:
+            if ch == quote:
+                out.append(line[start:i + 1])
+                quote, start = None, i + 1
+        elif ch in ("'", '"'):
+            out.append(_SPLIT_NUMBER.sub(r"\1\2", line[start:i]))
+            quote, start = ch, i
+    tail = line[start:]
+    out.append(tail if quote else _SPLIT_NUMBER.sub(r"\1\2", tail))
+    return "".join(out)
+
+
 def _strip_comment_blocks(lines: list[str]) -> list[str]:
     """Remove COMMENT <delim> ... <delim> blocks (MASM/TASM)."""
     out, delim = [], None
@@ -59,7 +79,7 @@ def clean_code(text: str) -> str:
     lines = _strip_comment_blocks(text.replace("\r\n", "\n").split("\n"))
     out: list[str] = []
     for ln in lines:
-        s = strip_comment(ln.expandtabs(4))
+        s = fix_split_numbers(strip_comment(ln.expandtabs(4)))
         if s.strip() or (out and out[-1].strip()):
             out.append(s)
     while out and not out[-1].strip():

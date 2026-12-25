@@ -14,6 +14,9 @@ class OpenAICompatProvider(Provider):
     def extra_headers(self) -> dict:
         return {}
 
+    def extra_body(self) -> dict:
+        return {}
+
     def _headers(self) -> dict:
         h = {"Authorization": f"Bearer {self.api_key}"}
         h.update(self.extra_headers())
@@ -28,6 +31,7 @@ class OpenAICompatProvider(Provider):
         }
         if temperature is not None:
             body["temperature"] = temperature
+        body.update(self.extra_body())
         status, data = http_json("POST", f"{self.base_url}/chat/completions",
                                  self._headers(), body, self.timeout)
         if status != 200:

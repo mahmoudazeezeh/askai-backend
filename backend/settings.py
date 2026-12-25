@@ -47,11 +47,11 @@ def _int(name: str, default: int) -> int:
 # this is only a default: set ASKAI_CHAIN on the server (no client rebuild),
 # or change it at runtime with `python -m backend.admin set-chain ...`.
 DEFAULT_CHAIN = (
+    "openrouter:openrouter/free,"
     "gemini:gemini-3.5-flash,"
     "gemini:gemini-flash-latest,"
     "gemini:gemini-flash-lite-latest,"
     "groq:llama-3.3-70b-versatile,"
-    "openrouter:openrouter/free,"
     "openai:gpt-4.1-mini"
 )
 
@@ -73,7 +73,7 @@ class Settings:
     max_file_chars: int = 40_000
     max_history_turns: int = 6
     max_output_tokens: int = 32768   # Gemini counts its "thinking" in this limit
-    provider_timeout: int = 90
+    provider_timeout: int = 100   # whole call; one retry -> stays under the bridge's 285 s
     self_check_modes: str = "TRACE,REGS"
 
     # default per-client limits (can be overridden per client by admin)

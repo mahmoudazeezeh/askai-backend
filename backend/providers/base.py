@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import socket
+import threading
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -15,8 +16,8 @@ from dataclasses import dataclass
 #   unavailable  overloaded / 5xx / model gone  -> retry once / next
 #   bad_request  our request rejected           -> next candidate
 #   network      DNS / connection failure       -> retry once / next
-#   timeout      no answer in time              -> next candidate
-RETRYABLE = {"rate", "unavailable", "network"}
+#   timeout      no answer in time              -> retry once / next
+RETRYABLE = {"rate", "unavailable", "network", "timeout"}
 
 # anything that looks like a provider credential (also partially masked
 # echoes such as "sk-proj-****abcd") is removed from errors and logs
@@ -58,6 +59,28 @@ class ChatResult:
 
 
 def http_json(method: str, url: str, headers: dict, body: dict | None, timeout: float) -> tuple[int, dict]:
+    """Like _http_json, but `timeout` is also a limit on the WHOLE call: some
+    providers keep a slow request alive with padding, so a socket timeout alone
+    never fires and one stuck model could hold the student for minutes."""
+    box: dict = {}
+
+    def run():
+        try:
+            box["result"] = _http_json(method, url, headers, body, timeout)
+        except BaseException as e:   # re-raised in the caller's thread
+            box["error"] = e
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(timeout + 5)
+    if t.is_alive():
+        raise ProviderError("timeout", f"provider did not answer within {timeout:.0f} s")
+    if "error" in box:
+        raise box["error"]
+    return box["result"]
+
+
+def _http_json(method: str, url: str, headers: dict, body: dict | None, timeout: float) -> tuple[int, dict]:
     data = json.dumps(body).encode("utf-8") if body is not None else None
     req = urllib.request.Request(url, data=data, method=method)
     for k, v in headers.items():

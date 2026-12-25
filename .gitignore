@@ -2,3 +2,11 @@ __pycache__/
 *.pyc
 *.env
 *.sqlite3*
+*.log
+# build output (made by scripts/build_package.py and the DOS build)
+build/
+dist/
+dos_client/build/
+*.spec
+stdout.txt
+stderr.txt

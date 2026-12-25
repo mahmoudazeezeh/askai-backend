@@ -1,0 +1,3 @@
+# Runtime: none - backend, bridge and GUI use only the Python standard library.
+# Build-time only (to create ASKAI-Setup.exe):
+pyinstaller>=6.0
